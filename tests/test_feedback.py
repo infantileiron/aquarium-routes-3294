@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-from app.domain.contracts import POLICY
+from app.domain.contracts import DEMOS, POLICY
 from app.errors import BusinessError, Conflict, Forbidden
 from tests.support import CatalogCase, EDITOR, PUBLISHER, VIEWER, nonempty_example
 
@@ -43,6 +43,24 @@ class FeedbackAndRetryTests(CatalogCase):
         self.assertEqual(measured["events"], {})
         self.assertEqual(measured["previous"]["events"], {"selected": 1})
         self.assertEqual(measured["delta"]["events"]["selected"], -1)
+
+    def test_measurements_stay_current_as_observations_accumulate(self):
+        generation = self.seed()
+        empty_query = next(query for query, expected in DEMOS if expected is None)
+        first = self.catalog.search(VIEWER, empty_query, observe=True)
+        self.assertEqual(first["items"], [])
+        measured = self.catalog.measurements(PUBLISHER, generation)
+        self.assertEqual(measured["impressions"], 1)
+        self.assertEqual(measured["empty_result_rate"], 1)
+        self.assertEqual(self.catalog.measurements(PUBLISHER, generation), measured)
+        payload = self.observe()
+        measured = self.catalog.measurements(PUBLISHER, generation)
+        self.assertEqual(measured["impressions"], 2)
+        self.assertEqual(measured["empty_result_rate"], 0.5)
+        self.catalog.add_feedback(VIEWER, payload)
+        measured = self.catalog.measurements(PUBLISHER, generation)
+        self.assertEqual(measured["events"], {"selected": 1})
+        self.assertEqual(measured["event_impression_rates"]["selected"], 1)
 
     def test_retry_key_cannot_be_used_for_different_content(self):
         self.edit("stage", {"policy": TEST_POLICY}, "reused")

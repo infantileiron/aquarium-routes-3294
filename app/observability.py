@@ -4,6 +4,13 @@ from app import feedback, releases
 from app.errors import BusinessError, Conflict
 from app.jsoncodec import load
 
+# Impressions and responses are append-only, so a generation's summary is a pure
+# function of its row counts. Caching on those counts keeps concurrent shift-board
+# reads cheap without weakening the validation below: any insert changes a count,
+# which changes the key and forces a fully validated recompute.
+_SUMMARY_CACHE_LIMIT = 128
+_summaries = {}
+
 
 def _invalid(generation):
     return Conflict("Stored observations failed validation", details={"generation": generation})
@@ -45,7 +52,35 @@ def _rate(numerator, denominator):
     return round(numerator / denominator, 6) if denominator else None
 
 
+def _database_file(db):
+    row = db.execute("PRAGMA database_list").fetchone()
+    return row["file"] if row is not None and row["name"] == "main" else ""
+
+
+def _content_version(db, generation):
+    impressions = db.execute(
+        "SELECT COUNT(*) FROM impressions WHERE generation=?", (generation,)).fetchone()[0]
+    responses = db.execute(
+        "SELECT COUNT(*) FROM responses JOIN impressions ON impressions.id=responses.impression "
+        "WHERE impressions.generation=?", (generation,)).fetchone()[0]
+    return impressions, responses
+
+
 def _summarize(db, release):
+    generation = release["generation"]
+    database = _database_file(db)
+    key = (database, generation, _content_version(db, generation))
+    if database and key in _summaries:
+        return _summaries[key]
+    summary = _compute(db, release)
+    if database:
+        if len(_summaries) >= _SUMMARY_CACHE_LIMIT:
+            _summaries.clear()
+        _summaries[key] = summary
+    return summary
+
+
+def _compute(db, release):
     generation = release["generation"]
     exposure_items = _observed_items(db, generation)
     counts, responders = _response_counts(db, generation, exposure_items)
